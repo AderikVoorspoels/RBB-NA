@@ -59,6 +59,7 @@ fi
 
 cp rbbNA.cpp ${PLUMEDDIRECTORY}/src/colvar/rbbNA.cpp
 cp rbbNAnoder.cpp ${PLUMEDDIRECTORY}/src/colvar/rbbNAnoder.cpp
+cp rbbNAInput.h ${PLUMEDDIRECTORY}/src/colvar/rbbNAInput.h
 
 # if requested install plumed
 

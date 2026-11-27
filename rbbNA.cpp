@@ -19,8 +19,9 @@
    You should have received a copy of the GNU Lesser General Public License
    along with plumed.  If not, see <http://www.gnu.org/licenses/>.
 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ */
-#include "Colvar.h"
-#include "ActionRegister.h"
+#include "colvar/Colvar.h"
+#include "core/ActionRegister.h"
+#include "rbbNAInput.h"
 #include "tools/Pbc.h"
 #include "tools/Vector.h"
 #include "tools/Keywords.h"
@@ -48,9 +49,6 @@ static const double INTRAPAIRSIGN = -1.0;
 
 //+PLUMEDOC RBBNA
 /*
-This file provides a template for if you want to introduce a new CV.
-
-<!-----You should add a description of your CV here---->
 This CV will calculate the rigid base coordinates of a DNA or RNA strand.
 they come in 12N-6 components with N the number of base pairs analysed.
 they are named here as in the literature:
@@ -60,16 +58,35 @@ the next are the base pair rotations and the final three describe the base pair 
 
 \par Examples
 
-<!---You should put an example of how to use your CV here--->error: expected unqualified-id before ‘switch’
+The bases are best selected by residue, which needs a MOLINFO structure with the atom order of the simulation.
+Atoms are then found by name and base types are read from the residue names.
+Residues are given as 5, A5 or A_5 (chain A, residue 5).
 
 \plumedfile
-# This should be a sample input.
-rotations: RBBNA BASE1=1,2,3 BASE2=4,5,6 BASE3=7,8,9 BASE4=10,11,12
-PRINT ARG=rotations.roll,rotations.tilt,rotations.twist STRIDE=100 FILE=COLVAR
-#here if the order of atoms per base is N1(Y)/N9(R) C'1 C2(Y)/C4(R) where Y are the Pyrimidenes (T and C), R are the Purines (A and G)
+MOLINFO STRUCTURE=reference.pdb
+# a base pair: the base on strand I and its partner
+bp: RBBNA PAIR=A5,B20 FITTED
+# a base pair step: base 1, its partner, base 2 (next on the strand of base 1), its partner
+st: RBBNA STEP=A5,B20,A6,B19 FITTED
+# a duplex: both strands 5'->3'; base i of STRAND1 pairs with base N+1-i of STRAND2
+dx: RBBNA STRAND1=A1-A12 STRAND2=B13-B24 FITTED
+PRINT ARG=st.roll,st.tilt,st.twist STRIDE=100 FILE=COLVAR
 \endplumedfile
-<!---You should reference here the other actions used in this example--->
-(see also \ref PRINT)
+
+Without FITTED the frame of every base is built from its C1', N9/N1 and C4/C2 atoms. These are found by name,
+also for modified bases (a residue with an N9 atom is treated as a purine). BASEATOMSn=residue,name1,name2,name3
+gives other atoms for one base.
+
+The legacy input selects atoms by serial number. With FITTED only the C1' atom of every base is given and the other
+atoms are found by fixed offsets, which assumes the AMBER/GROMACS atom order:
+
+\plumedfile
+bp: RBBNA BASE1=72 BASE2=672 TYPE1=C TYPE2=G FITTED
+dx: RBBNA ENDS=9,356,388,735 SEQUENCE=CGCGAATTCGCG FITTED
+# without FITTED: C1', N1/N9, C2/C4 of every base, in this order
+bp3: RBBNA BASE1=72,74,84 BASE2=672,674,688
+\endplumedfile
+(see also \ref MOLINFO and \ref PRINT)
 
 */
 //+ENDPLUMEDOC
@@ -83,6 +100,7 @@ class rbbNA : public Colvar {
   mode INPUTMODE;
   enum BaseType {A = 'A', C='C', G='G', T='T', U='U'};
   vector<char> BASES;
+  vector<int> ATOMSINBASE;  // number of atoms requested for every base (frame atoms first)
   
 public:
   explicit rbbNA(const ActionOptions&);
@@ -92,7 +110,6 @@ public:
 //  static std::unordered_map<std::string,BaseType> const BaseTable;
 
 private:
-  void completeBase(char type, AtomNumber start, vector<AtomNumber> *atoms, AtomNumber *next);
   
   void fit(char type, vector<VectorGeneric<3>> atoms, VectorGeneric<3> *fit1, VectorGeneric<3> *fit2, VectorGeneric<3> *fit3);
   double Determinant3x3(vector< VectorGeneric<3> > Matrix);
@@ -130,18 +147,7 @@ PLUMED_REGISTER_ACTION(rbbNA,"RBBNA")
 void rbbNA::registerKeywords(Keywords& keys) {
   Colvar::registerKeywords( keys );
   keys.addFlag("FITTED",false,"fit the bases with an ideal base before calulation of relative deformation");
-  keys.addFlag("RNA",false,"if checking RNA set to true complete A in sequence with coplementary U");
-  
-  keys.add("atoms","BASE1","the atoms setting the refference frame of the first base");
-  keys.add("optional","TYPE1", "the type of the first base (A, C, G, T or U)");
-  keys.add("atoms","BASE2","the atoms setting the refference frame of the second base (opposite from first base)");
-  keys.add("optional","TYPE2", "the type of the first base (A, C, G, T or U)");
-  keys.add("atoms","BASE3","the atoms setting the refference frame of the third base (same strand as first base)");
-  keys.add("optional","TYPE3", "the type of the first base (A, C, G, T or U)");
-  keys.add("atoms","BASE4","the atoms setting the refference frame of the fourth base (opposite from third base)");
-  keys.add("optional","TYPE4", "the type of the first base (A, C, G, T or U)");
-  keys.add("atoms","ENDS","the four atoms c'1 delimiting the strand of DNA/RNA that is to be analyzed (first the 5'-3' then 3'-5')");
-  keys.add("optional","SEQUENCE","the squence of the strand to be computed on");
+  rbbnainput::registerInputKeywords(keys);
 
   keys.addOutputComponent("tilt", "COMPONENTSSTEPROT", "the tilt component of the rotation");
   keys.addOutputComponent("roll", "COMPONENTSSTEPROT", "the roll component of the rotation");
@@ -180,87 +186,6 @@ void rbbNA::registerKeywords(Keywords& keys) {
 }
 
 
-void rbbNA::completeBase(char type, AtomNumber c1, vector<AtomNumber> *atoms, AtomNumber *next){
-  switch(type){
-    case('A'):{
-      (*atoms).resize(10);
-      int start=c1.index();
-      AtomNumber a2 = PLMD::AtomNumber::index(start + 2); //N9   
-      AtomNumber a3 = PLMD::AtomNumber::index(start + 15);  //C4
-      AtomNumber a4 = PLMD::AtomNumber::index(start + 3);  //C8
-      AtomNumber a5 = PLMD::AtomNumber::index(start + 11);  //N1
-      AtomNumber a6 = PLMD::AtomNumber::index(start + 12);  //C2
-      AtomNumber a7 = PLMD::AtomNumber::index(start + 14);  //N3
-      AtomNumber a8 = PLMD::AtomNumber::index(start + 6);  //C5
-      AtomNumber a9 = PLMD::AtomNumber::index(start + 7);  //C6
-      AtomNumber a10 = PLMD::AtomNumber::index(start + 5);  //N7
-      vector<AtomNumber> Atoms{c1, a2, a3, a4, a5, a6, a7, a8, a9, a10};
-      *atoms=Atoms;
-      *next=PLMD::AtomNumber::index(start+32);
-      break;
-    }
-    case('C'):{
-      (*atoms).resize(7);
-      int start=c1.index();
-      AtomNumber a2 = PLMD::AtomNumber::index(start + 2);  //N1
-      AtomNumber a3 = PLMD::AtomNumber::index(start + 12);  //C2
-      AtomNumber a4 = PLMD::AtomNumber::index(start + 3);  //C6
-      AtomNumber a5 = PLMD::AtomNumber::index(start + 11);  //N3
-      AtomNumber a6 = PLMD::AtomNumber::index(start + 7);  //C4
-      AtomNumber a7 = PLMD::AtomNumber::index(start + 5);  //C5
-      vector<AtomNumber> Atoms{c1, a2, a3, a4, a5, a6, a7};
-      *atoms=Atoms;
-      *next=PLMD::AtomNumber::index(start+30);
-      break;
-    }
-    case('G'):{
-      (*atoms).resize(10);
-      int start=c1.index();
-      AtomNumber a2 = PLMD::AtomNumber::index(start + 2);  //N9
-      AtomNumber a3 = PLMD::AtomNumber::index(start + 16);  //C4
-      AtomNumber a4 = PLMD::AtomNumber::index(start + 3);  //C8
-      AtomNumber a5 = PLMD::AtomNumber::index(start + 9);  //N1
-      AtomNumber a6 = PLMD::AtomNumber::index(start + 11);  //C2
-      AtomNumber a7 = PLMD::AtomNumber::index(start + 15);  //N3
-      AtomNumber a8 = PLMD::AtomNumber::index(start + 6);  //C5
-      AtomNumber a9 = PLMD::AtomNumber::index(start + 7);  //C6
-      AtomNumber a10 = PLMD::AtomNumber::index(start + 5);  //N7
-      vector<AtomNumber> Atoms{c1, a2, a3, a4, a5, a6, a7, a8, a9, a10};
-      *atoms=Atoms;
-      *next=PLMD::AtomNumber::index(start+33);
-      break;
-    }
-    case('T'):{
-      (*atoms).resize(7);
-      int start=c1.index();
-      AtomNumber a2 = PLMD::AtomNumber::index(start + 2);  //N1
-      AtomNumber a3 = PLMD::AtomNumber::index(start + 14);  //C2
-      AtomNumber a4 = PLMD::AtomNumber::index(start + 3);  //C6
-      AtomNumber a5 = PLMD::AtomNumber::index(start + 12);  //N3
-      AtomNumber a6 = PLMD::AtomNumber::index(start + 10);  //C4
-      AtomNumber a7 = PLMD::AtomNumber::index(start + 5);  //C5
-      vector<AtomNumber> Atoms{c1, a2, a3, a4, a5, a6, a7};
-      *atoms=Atoms;
-      *next=PLMD::AtomNumber::index(start+32);
-      break;
-    }
-    case('U'):{
-      (*atoms).resize(7);
-      int start=c1.index();
-      AtomNumber a2 = PLMD::AtomNumber::index(start + 2);  //N1
-      AtomNumber a3 = PLMD::AtomNumber::index(start + 11);  //C2
-      AtomNumber a4 = PLMD::AtomNumber::index(start + 3);  //C6
-      AtomNumber a5 = PLMD::AtomNumber::index(start + 9);  //N3
-      AtomNumber a6 = PLMD::AtomNumber::index(start + 7);  //C4
-      AtomNumber a7 = PLMD::AtomNumber::index(start + 5);  //C5
-      vector<AtomNumber> Atoms{c1, a2, a3, a4, a5, a6, a7};
-      *atoms=Atoms;
-      *next=PLMD::AtomNumber::index(start+29);
-      break;
-    }
-      return;
-  }
-}
 
 
 rbbNA::rbbNA(const ActionOptions&ao):
@@ -270,10 +195,7 @@ rbbNA::rbbNA(const ActionOptions&ao):
   RNA(false),
   FITTED(false)
 {
-  vector<AtomNumber> atoms,base1,base2,base3,base4,ends;
-  AtomNumber i;
   string dummy;
-  atoms.resize(0);
 
   bool nopbc=!pbc;
   parseFlag("NOPBC",nopbc);
@@ -283,233 +205,41 @@ rbbNA::rbbNA(const ActionOptions&ao):
   parseFlag("FITTED",fitted);
   parse("FITTED",dummy);
   FITTED = fitted;
-  
-  bool ribo;
-  parseFlag("RNA", ribo);
+
+  log.printf("  rbb-NA\n");
+  // read the bases (residue input through MOLINFO, or the legacy atom input), see rbbNAInput.h
+  rbbnainput::ParsedInput input = rbbnainput::parseInput(*this, FITTED);
   parse("RNA",dummy);
-  RNA = ribo;
 
-  // take the inputted atoms
-  parseAtomList("BASE1",base1);
-  parseAtomList("BASE2",base2);
-  parseAtomList("BASE3",base3);
-  parseAtomList("BASE4",base4);
-  parseAtomList("ENDS",ends);
-  // use context to see the mode of operation used
-  
-  INPUTMODE = mode::empty;
-  if(ends.empty()){
-    if(base1.empty() || base2.empty()){error("please specify base1 and base2 if not using sequence mode");} 
-    if( (!(base3.empty() ))||(! (base4.empty())) ){
-      INPUTMODE = mode::step;
-      if(base3.empty() || base4.empty()){error("please specify both base3 and base4 if using step mode");}
-    }else{
-    INPUTMODE = mode::pair;
-    }
-  }else if((base1.empty() && base2.empty() && base3.empty() && base4.empty())){
-    INPUTMODE = mode::sequence;
-  }else{error("base and ends keywords are incompatible");}    
+  vector<AtomNumber> atoms;
+  for(const auto& base : input.bases){
+    BASES.push_back(base.type);
+    ATOMSINBASE.push_back(base.atoms.size());
+    atoms.insert(atoms.end(), base.atoms.begin(), base.atoms.end());
+  }
 
-
-
-  //do input parsing based on the mode of operation
-  switch(INPUTMODE){
-    case(pair):{// request the required atoms as needed and create output handlinmatplotlib close figure
-      BASES.resize(2);
-      vector<AtomNumber> atomsBase1 = base1;
-      vector<AtomNumber> atomsBase2 = base2;
-      if(FITTED){
-        if(!(base1.size()==1)){error("number of atoms in base1 should be 1 (the carbon involved in the glycosidic bond C'1) if you want to specify it for fitting.");}
-        if(!(base2.size()==1)){error("number of atoms in base2 should be 1 (the carbon involved in the glycosidic bond C'1) if you want to specify it for fitting.");}
-        string TypeIn;
-        parse("TYPE1",TypeIn);
-        BASES[0] = TypeIn[0];
-        completeBase(BASES[0], base1[0], &atomsBase1, &i);
-        
-        parse("TYPE2",TypeIn);
-        BASES[1] = TypeIn[0];
-        completeBase(BASES[1], base2[0], &atomsBase2, &i);
-      }else{
-        if(!(base1.size()==3)){error("number of atoms in base1 should be 3 (C'1, N1/N9 ,C2/C4) if you want to specify it without fitting.");}
-        if(!(base2.size()==3)){error("number of atoms in base2 should be 3 (C'1, N1/N9 ,C2/C4) if you want to specify it without fitting.");}
-      }
-
-      atoms.resize(atomsBase1.size()+atomsBase2.size());
-      for(int j = 0; j < atomsBase1.size(); j++){
-        atoms[j] = atomsBase1[j];
-      }
-      for(int j = 0; j < atomsBase2.size(); j++){
-        atoms[j+atomsBase1.size()] = atomsBase2[j];
-      }
-
-      addComponentWithDerivatives("buckle"); componentIsNotPeriodic("buckle");
-      addComponentWithDerivatives("propeller"); componentIsNotPeriodic("propeller");
-      addComponentWithDerivatives("opening"); componentIsNotPeriodic("opening");
-      
-      addComponentWithDerivatives("shear"); componentIsNotPeriodic("shear");
-      addComponentWithDerivatives("stretch"); componentIsNotPeriodic("stretch");
-      addComponentWithDerivatives("stagger"); componentIsNotPeriodic("stagger");
-      
-      log.printf("rbb-NA Basepair between base1 %d and base2 %d \n", atomsBase1[0].serial(),atomsBase2[0].serial());
+  const vector<string> pairNames = {"buckle","propeller","opening","shear","stretch","stagger"};
+  const vector<string> stepNames = {"tilt","roll","twist","shift","slide","rise"};
+  switch(input.mode){
+    case(rbbnainput::Mode::pair):{
+      INPUTMODE = pair;
+      for(const auto& name : pairNames){ addComponentWithDerivatives(name); componentIsNotPeriodic(name); }
       break;
-    }    
-    case(step):{// request the required atoms as needed and create output handling
-      BASES.resize(4);
-      int b, j, N;
-      vector<vector<PLMD::AtomNumber>> atomsBases = {base1, base2, base3, base4};
-      string TypeIn;
-      AtomNumber c1;
-
-      if(FITTED) {
-          for (b = 0; b < 4; b++) {
-              if (!(atomsBases[b].size() == 1)) {
-                  error("number of atoms in base" + to_string(b + 1) +
-                        "should be 1 (the carbon involved in the glycosidic bond C'1) if you want to specify for fitting.");
-              }
-
-              parse("TYPE" + to_string(b+1) ,TypeIn);
-              BASES[b] = TypeIn[0];
-              c1 = atomsBases[b][0];
-              completeBase(BASES[b], c1, &atomsBases[b], &i);
-
-          }
-      }else{
-          for (b = 0; b < 4; b++) {
-              if (!(atomsBases[b].size() == 3)) {
-                  error("number of atoms in base" + to_string(b + 1) +
-                        " should be 3 (C'1, N1/N9 ,C2/C4) if you want to specify without fitting.");
-              }
-          }
-      }
-
-      N = atomsBases[0].size()+atomsBases[1].size()+atomsBases[2].size()+atomsBases[3].size();
-      atoms.resize(N);
-      printf("N: %d = %d + %d + %d + %d \n", N, atomsBases[0].size(), atomsBases[1].size(), atomsBases[2].size(), atomsBases[3].size());
-      N=0;
-
-      for(b = 0; b < 4; b++) {
-          for (int j = 0; j < atomsBases[b].size(); j++) {
-              atoms[N] = atomsBases[b][j];
-              N++;
-              printf("%d ", atomsBases[b][j]);
-          }
-          printf("\n");
-      }
-      
-      addComponentWithDerivatives("tilt"); componentIsNotPeriodic("tilt");
-      addComponentWithDerivatives("roll"); componentIsNotPeriodic("roll");
-      addComponentWithDerivatives("twist"); componentIsNotPeriodic("twist");
-      
-      addComponentWithDerivatives("shift"); componentIsNotPeriodic("shift");
-      addComponentWithDerivatives("slide"); componentIsNotPeriodic("slide");
-      addComponentWithDerivatives("rise"); componentIsNotPeriodic("rise");
-
-      log.printf("rbb-NA Basepairstep between base1 %d, base2 %d, base3 %d and base4 %d\n", atomsBases[0][0].serial(), atomsBases[1][0].serial(), atomsBases[2][0].serial(), atomsBases[3][0].serial());
-      break;
-
     }
-    case(sequence):{// do a check on the sequence, request the required atoms as needed, and create output handling
-      if(!(ends.size()==4)){
-        error("please specify the four ends of the double stranded nucleic acid");
+    case(rbbnainput::Mode::step):{
+      INPUTMODE = step;
+      for(const auto& name : stepNames){ addComponentWithDerivatives(name); componentIsNotPeriodic(name); }
+      break;
+    }
+    case(rbbnainput::Mode::sequence):{
+      INPUTMODE = sequence;
+      int length = BASES.size()/2;
+      for(int j=0; j<length; j++){  // same component order as before: pair j, then step j-1
+        for(const auto& name : pairNames){ addComponentWithDerivatives(name+to_string(j)); componentIsNotPeriodic(name+to_string(j)); }
+        if(j>0){
+          for(const auto& name : stepNames){ addComponentWithDerivatives(name+to_string(j-1)); componentIsNotPeriodic(name+to_string(j-1)); }
+        }
       }
-      string seqIn;
-      parse("SEQUENCE",seqIn);
-      int j, N, n;
-      int length = seqIn.size();
-      BASES.resize(2*length);
-      vector<AtomNumber> Base53;
-      vector<vector<PLMD::AtomNumber>> Bases53;
-      Bases53.resize(length);
-      vector<AtomNumber> Base35;
-      vector<vector<PLMD::AtomNumber>> Bases35;
-      Bases35.resize(length);
-      PLMD::AtomNumber current53 = ends[0];
-      PLMD::AtomNumber current35 = ends[2];
-      PLMD::AtomNumber next53;
-      PLMD::AtomNumber next35;
-      char type53;
-      char type35;
-      
-      N = 0;
-      for(j=0; j<length; j++){// loop to compose the complementary sequence
-        type53 = seqIn[j];
-        
-        switch(type53){
-          case('A'): {
-              if (RNA) { type35 = 'U'; } else { type35 = 'T'; }
-              break;
-          }
-          case('C'): {
-              type35 = 'G';
-              break;
-          }
-          case('G'): {
-              type35 = 'C';
-              break;
-          }
-          case('T'): {
-              type35 = 'A';
-              break;
-          }
-          case('U'): {
-              type35 = 'A';
-              break;
-          }
-        }
-       
-        BASES[2*j] = type53;
-        BASES[2*j+1] = type35;
-
-      }
-
-      for(j=0; j<length; j++){// loop to get the atoms
-
-        completeBase(BASES[2*j], current53, &Base53, &next53);
-        if(RNA){next53 = PLMD::AtomNumber::index(next53.index() + 1);}
-        current53 = next53;
-        Bases53[j] = Base53;
-
-        completeBase(BASES[2*(length-j-1)+1], current35, &Base35, &next35);// in the complementary strand you start at the end of the sequence
-        if(RNA){next35 = PLMD::AtomNumber::index(next35.index() + 1);}
-        current35 = next35;
-        Bases35[length-j-1] = Base35;
-
-        atoms.resize(atoms.size()+Bases53[j].size()+Bases35[length-j-1].size());
-      }
-
-      N=0; // set the starting index in the atom list
-      for(j=0; j<length; j++){// loop putting the atoms in the order conventional in the two above modes (alternating bases between strands to make complementary bases near each other)
-        
-        for(n=0; n<Bases53[j].size(); n++){
-          atoms[N] = Bases53[j][n]; // add the atoms of the base in the 5->3 strand to the bottom of the atom list
-          N++;
-        }
-
-        for(n=0; n<Bases35[j].size(); n++){
-          atoms[N] = Bases35[j][n]; // add the atoms of the base in the 3->5 strand to the bottom of the atom list
-          N++;
-        }
-
-        // add length bp parameters as components
-        addComponentWithDerivatives("buckle"+to_string(j)); componentIsNotPeriodic("buckle"+to_string(j));
-        addComponentWithDerivatives("propeller"+to_string(j)); componentIsNotPeriodic("propeller"+to_string(j));
-        addComponentWithDerivatives("opening"+to_string(j)); componentIsNotPeriodic("opening"+to_string(j));
-         
-        addComponentWithDerivatives("shear"+to_string(j)); componentIsNotPeriodic("shear"+to_string(j));
-        addComponentWithDerivatives("stretch"+to_string(j)); componentIsNotPeriodic("stretch"+to_string(j));
-        addComponentWithDerivatives("stagger"+to_string(j)); componentIsNotPeriodic("stagger"+to_string(j));
-      
-        if(!(j==0)){  // add length-1 bp step parameters as components
-          addComponentWithDerivatives("tilt"+to_string(j-1)); componentIsNotPeriodic("tilt"+to_string(j-1));
-          addComponentWithDerivatives("roll"+to_string(j-1)); componentIsNotPeriodic("roll"+to_string(j-1));
-          addComponentWithDerivatives("twist"+to_string(j-1)); componentIsNotPeriodic("twist"+to_string(j-1));
-      
-          addComponentWithDerivatives("shift"+to_string(j-1)); componentIsNotPeriodic("shift"+to_string(j-1));
-          addComponentWithDerivatives("slide"+to_string(j-1)); componentIsNotPeriodic("slide"+to_string(j-1));
-          addComponentWithDerivatives("rise"+to_string(j-1)); componentIsNotPeriodic("rise"+to_string(j-1));
-        }
-      }     
-      log.printf("rbb-NA between ends %d, %d, %d and %d\n", ends[0].serial(),ends[1].serial(),ends[2].serial(),ends[3].serial());
       break;
     }
   }
@@ -519,21 +249,12 @@ rbbNA::rbbNA(const ActionOptions&ao):
   if(pbc){ log.printf("  using periodic boundary conditions\n");
   }else{   log.printf("  without periodic boundary conditions\n");};
 
-  
-  if(RNA){ log.printf("  Nucleic acid is RNA\n");
-  }else{   log.printf("  Nucleic acid is DNA\n");};
-  
-  
   if(FITTED){ log.printf("  using fitting to optimize parameters\n");
   }else{   log.printf("  without using fitting to optimize parameters\n");};
 
-
-  log.printf("  %d Atoms will be used\n", atoms.size());
-
-  log.printf("  version is 5.August.22 [step mode check base refrence exchanged for pair]\n");
+  log.printf("  %d Atoms will be used\n", (int)atoms.size());
 
   //get the atoms, then calculation can start
-
   requestAtoms(atoms);
 }
 
@@ -1134,7 +855,6 @@ void rbbNA::calculate(){
  // initialize basic counter and numbers
   int i, j, l, k, n, N, M, x;
   int npairs, nbases, nsteps, natoms;  // global numbers
-  int purineAtoms, pyrimidineAtoms; // number of atoms in base dependeing on type
   int base;
  // initialize dummys to set size of other varibles
   VectorGeneric<3> Zero3 = Vector(0, 0, 0);
@@ -1153,16 +873,6 @@ void rbbNA::calculate(){
  //
 
 
- // check if Base completion is used or input is done giving the three relevent atoms alone
-  bool BASECOMPLETION = (FITTED or (rbbNA::INPUTMODE==sequence));
-  if(BASECOMPLETION){
-    purineAtoms = 10;
-    pyrimidineAtoms = 7;
-  }else{
-    purineAtoms = 3;
-    pyrimidineAtoms = 3;
-  }
- //
 
  // initialize containers for information regarding the bases
 
@@ -1180,13 +890,8 @@ void rbbNA::calculate(){
  // collect the atoms and all needed info on them
   N=0;
   for(base=0;base<nbases;base++){ // load the atoms of every base
-    // with base completion purines carry 10 atoms and pyrimidines 7; without it the 3 atoms given in the input are used
-    // (the type of every base is used on its own, so no complementarity is assumed and untyped (modified) bases work without fitting)
-    if(BASECOMPLETION){
-      AtomsInBase[base] = (BASES[base]=='A' || BASES[base]=='G') ? purineAtoms : pyrimidineAtoms;
-    }else{
-      AtomsInBase[base] = 3;
-    }
+    // the number of atoms of every base is set by the input (frame atoms first, then the remaining ring atoms when fitting)
+    AtomsInBase[base] = ATOMSINBASE[base];
     AtomsBases[base].resize(AtomsInBase[base]);
     AtomsMasses[base].resize(AtomsInBase[base]);
 
