@@ -1,0 +1,18 @@
+# Rigid base parameters of the three helical stems of yeast tRNA-Phe (PDB 1EHZ).
+# Run with:  plumed driver --plumed plumed.dat --mf_pdb 1ehz_trna.pdb
+
+# the structure supplies the atom names, residue names and residue numbers
+MOLINFO STRUCTURE=1ehz_trna.pdb
+
+# acceptor stem, G1-C72 ... U7-A66: only standard bases (including the G4-U69 wobble pair), so FITTED can be used
+acc: RBBNANODER STRAND1=A1-A7 STRAND2=A66-A72 FITTED
+
+# anticodon stem, C27-G43 ... A31-PSU39: contains 5-methylcytidine (5MC40) and pseudouridine (PSU39),
+# so no fitting. 5MC is found by name (C1', N1, C2). Pseudouridine is bonded to the sugar through C5,
+# so its frame atoms are given by hand.
+ac: RBBNANODER STRAND1=A27-A31 STRAND2=A39-A43 BASEATOMS1=A39,C1',C5,C4
+
+# T stem, 5MC49-G65 ... G53-C61: contains 5-methylcytidine, no fitting
+ts: RBBNANODER STRAND1=A49-A53 STRAND2=A61-A65
+
+PRINT ARG=acc.*,ac.*,ts.* FILE=colvar FMT=%10.5f

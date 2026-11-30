@@ -23,3 +23,9 @@
 *.cdi
 *.ser
 bck.*
+
+# Files that belong in the repository despite the rules above #
+###############################################################
+!docs/figures/*.png
+!examples/tRNA_Analysis/plumed.dat
+!examples/tRNA_Analysis/reference_colvar.dat
