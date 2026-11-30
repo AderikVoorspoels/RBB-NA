@@ -11,7 +11,9 @@
      Atoms are looked up by name and base types are read from residue names.
      Without FITTED, the three frame atoms (C1', N9/N1, C4/C2) are looked up by
      name; BASEATOMSn=res,name1,name2,name3 overrides them for one base, e.g.
-     for a modified base with non-standard atom names.
+     for a modified base with non-standard atom names. The three atoms must be
+     bonded in a chain in the MOLINFO structure: this catches modified bases
+     where the names do not give the frame (pseudouridine is bonded through C5).
 
    - legacy, kept for compatibility:
        BASE1..BASE4 (+TYPE1..TYPE4), or ENDS + SEQUENCE (+RNA)
@@ -29,11 +31,13 @@
 
 #include "core/ActionAtomistic.h"
 #include "core/ActionSet.h"
+#include "core/Atoms.h"
 #include "core/GenericMolInfo.h"
 #include "core/PlumedMain.h"
 #include "tools/AtomNumber.h"
 #include "tools/Tools.h"
 
+#include <cstdio>
 #include <map>
 #include <string>
 #include <tuple>
@@ -309,8 +313,29 @@ inline void legacyCrossCheck(ActionAtomistic& action, const ParsedInput& in) {
 ////////////////////////////////////////////////////////////////////////////////////////////////
 // residue input: atoms by name through MOLINFO
 
-inline BaseSpec baseFromResidue(const Action& action, const NameIndex& index, const ResidueId& r, bool fitted,
-                                const std::map<std::string,std::vector<std::string>>& overrides) {
+// Without FITTED, the frame is only right if the second atom is the glycosidic atom (bonded to C1')
+// and the third atom is a ring atom bonded to it. Names alone cannot guarantee this for modified bases:
+// pseudouridine, for example, has an N1 that is not bonded to C1' (its glycosidic atom is C5).
+// Check the bonds on the MOLINFO reference structure.
+inline bool looksBonded(double distanceNm) { return distanceNm>0.12 && distanceNm<0.18; }
+
+inline void checkFrameBonds(Action& action, const GenericMolInfo& moldat, double lengthToNm, const BaseSpec& base,
+                            const std::vector<std::string>& names, bool userGiven) {
+  double d12=lengthToNm*delta(moldat.getPosition(base.atoms[0]),moldat.getPosition(base.atoms[1])).modulo();
+  double d23=lengthToNm*delta(moldat.getPosition(base.atoms[1]),moldat.getPosition(base.atoms[2])).modulo();
+  if(looksBonded(d12) && looksBonded(d23)) return;
+  char buf[200];
+  std::snprintf(buf,sizeof(buf),"%s-%s is %.2f A and %s-%s is %.2f A in the MOLINFO structure, expected bonds (1.2-1.8 A)",
+                names[0].c_str(),names[1].c_str(),10*d12,names[1].c_str(),names[2].c_str(),10*d23);
+  std::string msg=base.label+": frame atoms "+names[0]+","+names[1]+","+names[2]+" are not bonded in a chain: "+buf+". "
+                  "The frame needs C1', the glycosidic atom bonded to it, and the ring atom next to that (the equivalent of C4 in purines, C2 in pyrimidines)";
+  if(userGiven) action.warning(msg);
+  else action.error(msg+". If this is a modified base (pseudouridine is bonded through C5), give its frame atoms with BASEATOMSn=residue,C1',atom2,atom3; "
+                    "if the MOLINFO structure has no real coordinates, use one written from the simulation (e.g. gmx editconf -f topol.tpr -o reference.pdb)");
+}
+
+inline BaseSpec baseFromResidue(Action& action, const NameIndex& index, const GenericMolInfo& moldat, double lengthToNm,
+                                const ResidueId& r, bool fitted, const std::map<std::string,std::vector<std::string>>& overrides) {
   BaseSpec base; base.label="residue "+r.text;
   std::string chain; const std::string resname=index.find(action,r,&chain)->name;
   base.label+=" ("+resname+")";
@@ -325,12 +350,14 @@ inline BaseSpec baseFromResidue(const Action& action, const NameIndex& index, co
     return base;
   }
   std::vector<std::string> names;
-  if(over!=overrides.end()) names=over->second;
+  bool userGiven = over!=overrides.end();
+  if(userGiven) names=over->second;
   else {
     bool purine = (base.type!='X') ? isPurine(base.type) : index.hasAtom(action,r,"N9");
     names = purine ? std::vector<std::string>{"C1'","N9","C4"} : std::vector<std::string>{"C1'","N1","C2"};
   }
   for(const auto& name : names) base.atoms.push_back(index.atom(action,r,name));
+  checkFrameBonds(action,moldat,lengthToNm,base,names,userGiven);
   return base;
 }
 
@@ -343,6 +370,7 @@ inline ParsedInput parseResidues(ActionAtomistic& action, bool fitted,
   GenericMolInfo* moldat=findMolInfo(action);
   if(!moldat) action.error("PAIR, STEP and STRAND1/STRAND2 need a MOLINFO action before this one");
   NameIndex index(*moldat);
+  double lengthToNm=action.plumed.getAtoms().getUnits().getLength();  // MOLINFO positions are in MD length units
 
   // per-base atom name overrides: BASEATOMSn=residue,name1,name2,name3
   std::map<std::string,std::vector<std::string>> overrides;
@@ -373,7 +401,7 @@ inline ParsedInput parseResidues(ActionAtomistic& action, bool fitted,
     // both strands are given 5'->3', so base i of strand I pairs with base N-1-i of strand II
     for(unsigned j=0; j<s1.size(); j++) { residues.push_back(s1[j]); residues.push_back(s2[s2.size()-1-j]); }
   }
-  for(const auto& r : residues) in.bases.push_back(baseFromResidue(action,index,r,fitted,overrides));
+  for(const auto& r : residues) in.bases.push_back(baseFromResidue(action,index,*moldat,lengthToNm,r,fitted,overrides));
   return in;
 }
 

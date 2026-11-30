@@ -1,0 +1,14 @@
+title: "RBB-NA user guide"
+subtitle: "Rigid Base Biasing for Nucleic Acids"
+author: "Aderik Voorspoels"
+numbersections: true
+toc: true
+geometry: margin=2.5cm
+colorlinks: true
+header-includes: |
+  ```{=latex}
+  % keep code blocks on one page
+  \usepackage{etoolbox}
+  \BeforeBeginEnvironment{verbatim}{\par\noindent\begin{minipage}{\linewidth}}
+  \AfterEndEnvironment{verbatim}{\end{minipage}\par\medskip}
+  ```

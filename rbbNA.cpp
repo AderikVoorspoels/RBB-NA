@@ -75,7 +75,8 @@ PRINT ARG=st.roll,st.tilt,st.twist STRIDE=100 FILE=COLVAR
 
 Without FITTED the frame of every base is built from its C1', N9/N1 and C4/C2 atoms. These are found by name,
 also for modified bases (a residue with an N9 atom is treated as a purine). BASEATOMSn=residue,name1,name2,name3
-gives other atoms for one base.
+gives other atoms for one base. The three atoms must be bonded in a chain in the MOLINFO structure, which catches
+bases whose atom names do not give the frame (pseudouridine is bonded through C5: use BASEATOMSn=residue,C1',C5,C4).
 
 The legacy input selects atoms by serial number. With FITTED only the C1' atom of every base is given and the other
 atoms are found by fixed offsets, which assumes the AMBER/GROMACS atom order:
