@@ -8,8 +8,13 @@ do
 	echo '# SETTINGS MOLFILE=../InitialData/1bna.pdb'> $controlfile
 	echo '# vim:ft=plumed'>> $controlfile
 	echo 'MOLINFO STRUCTURE=../InitialData/1bna.pdb'>> $controlfile
-	echo 'var: RBBNA BASE1=167 BASE3=199 BASE4=546 BASE2=578 FITTED TYPE1=A TYPE2=T TYPE3=T TYPE4=A'>> $controlfile
-	echo 'par: RBBNANODER ENDS=9,356,388,735 FITTED SEQUENCE=CGCGAATTCGCG'>> $controlfile
+	# MOLINFO must use a structure with the atom order of the simulation (see StartHere.txt for reference.pdb)
+	echo 'MOLINFO STRUCTURE=../InitialData/reference.pdb'>> $controlfile
+	echo 'var: RBBNA STEP=6,19,7,18 FITTED'>> $controlfile
+	echo 'par: RBBNANODER STRAND1=1-12 STRAND2=13-24 FITTED'>> $controlfile
+	# equivalent legacy input (atom serials, AMBER/GROMACS atom order assumed):
+	# var: RBBNA BASE1=167 BASE3=199 BASE4=546 BASE2=578 FITTED TYPE1=A TYPE2=T TYPE3=T TYPE4=A
+	# par: RBBNANODER ENDS=9,356,388,735 FITTED SEQUENCE=CGCGAATTCGCG
 	echo 'Restraint: RESTRAINT ARG=var.rise KAPPA='$k' AT=0.34'>> $controlfile
 	echo 'PRINT ARG=par.tilt0,par.tilt1,par.tilt2,par.tilt3,par.tilt4,var.tilt,par.tilt6,par.tilt7,par.tilt8,par.tilt9,par.tilt10 FILE=DDD_RiseHold'$k'_Tilt.dat STRIDE=10'>> $controlfile
 	echo 'PRINT ARG=par.roll0,par.roll1,par.roll2,par.roll3,par.roll4,var.roll,par.roll6,par.roll7,par.roll8,par.roll9,par.roll10 FILE=DDD_RiseHold'$k'_Roll.dat STRIDE=10'>> $controlfile

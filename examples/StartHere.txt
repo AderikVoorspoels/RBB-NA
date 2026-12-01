@@ -23,6 +23,7 @@ To generate this file navigate to the initial Data folder and execute the follow
 	when prompted select the SOL (solvent) to be replaced by salt
 	- prepare to run some energy minimization to remove overlap between water and molecule: gmx grompp -f ../Control/minim.mdp -c concentration.gro -p topol.top -o em.tpr
         - execute the energy minimization : gmx mdrun -deffnm em -v
+        - write a reference structure with the atom order of the simulation, used by MOLINFO for the residue based input (TiltPulling example): gmx editconf -f em.tpr -o reference.pdb
         - prepare to start md in the NVT ensemble: gmx grompp -f ../Control/nvt.mdp -c em.gro -r em.gro -o nvt.tpr
         - execute the NVT equilibrqtion run : gmx mdrun -deffnm nvt -v
         - prepare to start md in the NPT ensemble: gmx grompp -f ../Control/npt.mdp -c nvt.gro -r nvt.gro -t nvt.cpt -o npt.tpr
